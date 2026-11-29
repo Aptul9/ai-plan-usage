@@ -214,6 +214,10 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _claudeStep2 = false;
   List<({String id, String label})> _imports = [];
 
+  /// The account a Claude or Codex sign-in renews; null adds a new one.
+  String? _renewId;
+  final _addKey = GlobalKey();
+
   final _claudeLabel = TextEditingController();
   final _claudeCode = TextEditingController();
   final _claudeUrl = TextEditingController();
@@ -308,7 +312,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 if (_accountsStatus.isNotEmpty) _statusLine(_accountsStatus, red600, indent: true),
               ]),
           const SizedBox(height: 20),
-          _section(_iconAdd, 'Add account', children: [_card(padding: const EdgeInsets.all(20), child: _addCard())]),
+          _section(_iconAdd, 'Add account', children: [_card(padding: const EdgeInsets.all(20), child: KeyedSubtree(key: _addKey, child: _addCard()))]),
           const SizedBox(height: 20),
           _section(_iconMeridian, 'Meridian',
               description: 'Claude profiles from a local Meridian.',
@@ -540,6 +544,7 @@ class _SettingsPageState extends State<SettingsPage> {
             account: a,
             primary: cfg['primary'] == a.id,
             first: i == 0,
+            onSignIn: a.source == Source.oauth && _signedOut(cfg, a.id) ? () => _renew(a) : null,
             onStar: () => _runAction(_setAccountsStatus, () => api.call('settings_set_primary', {'id': a.id})),
             onToggle: (on) => _runAction(_setAccountsStatus, () => api.call('account_set_enabled', {'id': a.id, 'on': on})),
             onRename: (label) => _runAction(_setAccountsStatus, () async {
@@ -551,9 +556,34 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  static bool _signedOut(Map<String, dynamic> cfg, String id) {
+    final snap = (cfg['snapshots'] as Map?)?[id] as Map?;
+    return (snap?['error'] as Map?)?['kind'] == 'signed-out';
+  }
+
+  /// Opens the add card on the account's provider, set to renew that account.
+  void _renew(Account a) {
+    setState(() {
+      _addProvider = a.provider;
+      _renewId = a.id;
+      _claudeStep2 = false;
+      _addStatus = ('', _Tone.info);
+      (a.provider == Provider.claude ? _claudeLabel : _codexLabel).text = a.label;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _addKey.currentContext;
+      if (ctx != null) Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 200));
+    });
+  }
+
   // ---- Add account ----
 
   void _showAdd(Provider? p) => setState(() {
+        if (_renewId != null) {
+          _renewId = null;
+          _claudeLabel.clear();
+          _codexLabel.clear();
+        }
         _addProvider = p;
         _addStatus = ('', _Tone.info);
       });
@@ -570,7 +600,7 @@ class _SettingsPageState extends State<SettingsPage> {
             Expanded(
               child: QuietButton(
                 pressed: p == prov,
-                onPressed: () => _showAdd(p == prov ? null : prov),
+                onPressed: () => _showAdd(p == prov && _renewId == null ? null : prov),
                 icon: logos[prov]!,
                 label: providerNames[prov]!,
               ),
@@ -601,11 +631,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _addClaude() => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _hint('Meridian profiles appear on their own. This signs in to Claude directly: the browser opens, and the last page shows a code to paste here.'),
+          _hint(_renewId == null
+              ? 'Meridian profiles appear on their own. This signs in to Claude directly: the browser opens, and the last page shows a code to paste here.'
+              : 'Signing in again to ${_claudeLabel.text}: the browser opens, and the last page shows a code to paste here. Pick Claude above to add a new account instead.'),
           const SizedBox(height: 12),
           _label('Account name'),
           Row(children: [
-            Expanded(child: Field(controller: _claudeLabel, placeholder: 'For example Work')),
+            Expanded(child: Field(controller: _claudeLabel, placeholder: 'For example Work', readOnly: _renewId != null)),
             const SizedBox(width: 8),
             DarkButton(
               label: 'Open sign-in page',
@@ -629,14 +661,18 @@ class _SettingsPageState extends State<SettingsPage> {
               Expanded(child: Field(controller: _claudeCode, focusNode: _claudeCodeFocus, placeholder: 'Paste the code', monospace: true)),
               const SizedBox(width: 8),
               DarkButton(
-                label: 'Add',
+                label: _renewId == null ? 'Add' : 'Save',
                 enabled: !_busy,
                 onPressed: () => _busyRun(() async {
+                  final renew = _renewId;
                   try {
-                    await api.call('claude_login_finish', {'code': _claudeCode.text, 'label': _claudeLabel.text});
+                    await api.call('claude_login_finish', {'code': _claudeCode.text, 'label': _claudeLabel.text, 'id': ?renew});
                     _claudeCode.clear();
-                    setState(() => _claudeStep2 = false);
-                    _status('Claude account added.', _Tone.ok);
+                    setState(() {
+                      _claudeStep2 = false;
+                      _renewId = null;
+                    });
+                    _status(renew == null ? 'Claude account added.' : 'Claude signed in again.', _Tone.ok);
                     await _reload();
                   } catch (e) {
                     _status(_errText(e), _Tone.err);
@@ -653,22 +689,26 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _addCodex() => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _hint('The browser opens on the ChatGPT sign-in page. After signing in, the account shows up here.'),
+          _hint(_renewId == null
+              ? 'The browser opens on the ChatGPT sign-in page. After signing in, the account shows up here.'
+              : 'Signing in again to ${_codexLabel.text} on the ChatGPT sign-in page. Pick Codex above to add a new account instead.'),
           const SizedBox(height: 12),
           _label('Account name'),
           Row(children: [
-            Expanded(child: Field(controller: _codexLabel, placeholder: 'For example Personal')),
+            Expanded(child: Field(controller: _codexLabel, placeholder: 'For example Personal', readOnly: _renewId != null)),
             const SizedBox(width: 8),
             DarkButton(
               label: 'Sign in with browser',
               onPressed: () async {
                 // A new click replaces a sign-in still waiting for the browser.
                 final run = ++_codexRun;
+                final renew = _renewId;
                 _status('Finish signing in in the browser…');
                 try {
-                  await api.call('codex_login', {'label': _codexLabel.text});
+                  await api.call('codex_login', {'label': _codexLabel.text, 'id': ?renew});
                   if (run != _codexRun) return;
-                  _status('Codex account added.', _Tone.ok);
+                  if (renew != null) setState(() => _renewId = null);
+                  _status(renew == null ? 'Codex account added.' : 'Codex signed in again.', _Tone.ok);
                   await _reload();
                 } catch (e) {
                   if (run != _codexRun) return;
@@ -958,6 +998,7 @@ class AccountRow extends StatefulWidget {
     required this.onToggle,
     required this.onRename,
     required this.onRemove,
+    this.onSignIn,
   });
 
   final int index;
@@ -968,6 +1009,9 @@ class AccountRow extends StatefulWidget {
   final ValueChanged<bool> onToggle;
   final ValueChanged<String> onRename;
   final VoidCallback onRemove;
+
+  /// Set when the sign-in expired: shows a "Sign in again" link.
+  final VoidCallback? onSignIn;
 
   @override
   State<AccountRow> createState() => _AccountRowState();
@@ -1106,12 +1150,26 @@ class _AccountRowState extends State<AccountRow> {
                       IconBox(svg: _iconEdit, iconSize: 14, box: 24, radius: 4, tooltip: 'Rename', onPressed: _startRename),
                     ],
                   ]),
-                  Text(
-                    '${providerNames[a.provider]} · ${_sourceTags[a.source]}${a.enabled ? '' : ' · off'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: inter(12, c: zinc500, lh: 16),
-                  ),
+                  Row(children: [
+                    Flexible(
+                      child: Text(
+                        '${providerNames[a.provider]} · ${_sourceTags[a.source]}${a.enabled ? '' : ' · off'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: inter(12, c: zinc500, lh: 16),
+                      ),
+                    ),
+                    if (widget.onSignIn case final onSignIn?) ...[
+                      Text(' · ', style: inter(12, c: zinc500, lh: 16)),
+                      Pressable(
+                        onPressed: onSignIn,
+                        outline: brand,
+                        builder: (hover) => Text('Sign in again',
+                            style: inter(12, w: FontWeight.w500, c: red600, lh: 16).copyWith(
+                                decoration: hover ? TextDecoration.underline : null, decorationColor: red600)),
+                      ),
+                    ],
+                  ]),
                 ],
               ),
             ),

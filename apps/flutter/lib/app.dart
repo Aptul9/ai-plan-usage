@@ -38,7 +38,8 @@ class AppModel extends ChangeNotifier {
   final AppState state;
 
   // Sign-ins started in settings and not finished yet.
-  Pkce? _claudePkce;
+  @visibleForTesting
+  Pkce? claudePkce;
   _CodexLogin? _codex;
 
   Future<void>? _inFlight;
@@ -178,6 +179,19 @@ class AppModel extends ChangeNotifier {
     return account.id;
   }
 
+  /// A sign-in with an account id renews that account's tokens and keeps its
+  /// name, place and star; without one it adds an account.
+  String _signedIn(String? id, Provider provider, String? label, String fallback, OauthCreds creds) {
+    if (id == null) return _addAccount(Account.create(provider, Source.oauth, _labelOr(label, fallback))..oauth = creds);
+    final acc = _find(id);
+    if (acc == null || acc.provider != provider || acc.source != Source.oauth) throw const AppError('That account is gone');
+    acc.oauth = creds;
+    setRetryAt(id, null);
+    publish();
+    _refreshSoon();
+    return id;
+  }
+
   void _ensureNewToken(String token) {
     if (state.accounts.any((a) => a.token == token)) throw const AppError('That token is already added');
   }
@@ -283,17 +297,17 @@ class AppModel extends ChangeNotifier {
       case 'claude_login_start':
         final p = newPkce();
         final url = claudeAuthorizeUrl(p);
-        _claudePkce = p;
+        claudePkce = p;
         openBrowser(url);
         return url;
       case 'claude_login_finish':
-        final p = _claudePkce;
+        final p = claudePkce;
         if (p == null) throw const AppError('Open the sign-in page first');
         final creds = await claudeExchange(client, a['code'] as String? ?? '', p);
-        _claudePkce = null;
-        return _addAccount(Account.create(Provider.claude, Source.oauth, _labelOr(a['label'] as String?, 'Claude'))..oauth = creds);
+        claudePkce = null;
+        return _signedIn(a['id'] as String?, Provider.claude, a['label'] as String?, 'Claude', creds);
       case 'codex_login':
-        return codexLogin(a['label'] as String?);
+        return codexLogin(a['label'] as String?, id: a['id'] as String?);
       case 'copilot_add_token':
         final token = (a['token'] as String? ?? '').trim();
         if (token.isEmpty) throw const AppError('Paste a token');
@@ -316,7 +330,7 @@ class AppModel extends ChangeNotifier {
 
   /// Browser sign-in: a one-shot server on a registered localhost port catches
   /// OpenAI's redirect. A newer click replaces this one and frees its port.
-  Future<String> codexLogin(String? label) async {
+  Future<String> codexLogin(String? label, {String? id}) async {
     final old = _codex;
     if (old != null) {
       _codex = null;
@@ -378,7 +392,11 @@ class AppModel extends ChangeNotifier {
         finish(AppError(error!));
         return;
       }
-      finish(_addAccount(Account.create(Provider.codex, Source.oauth, _labelOr(label, 'Codex'))..oauth = creds));
+      try {
+        finish(_signedIn(id, Provider.codex, label, 'Codex', creds));
+      } on AppError catch (e) {
+        finish(e);
+      }
     });
     openBrowser(codexAuthorizeUrl(p, redirect));
     return login.done.future;
