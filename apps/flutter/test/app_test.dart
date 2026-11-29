@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:ai_plan_usage/app.dart';
 import 'package:ai_plan_usage/model.dart';
+import 'package:ai_plan_usage/oauth.dart';
 import 'package:ai_plan_usage/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -120,6 +121,24 @@ void main() {
     final m = model((r) async => http.Response('{}', 200), []);
     expect(() => m.invoke('claude_login_finish', {'code': 'x#y', 'label': ''}),
         throwsA(isA<AppError>().having((e) => e.message, 'm', 'Open the sign-in page first')));
+  });
+
+  test('a Claude sign-in with an id renews that account in place', () async {
+    final m = model((r) async {
+      if (r.url.path == '/v1/oauth/token') return http.Response(jsonEncode({'access_token': 'NEW', 'refresh_token': 'R2'}), 200);
+      return http.Response('{}', 200);
+    }, [
+      Account(id: 'c1', provider: Provider.claude, source: Source.oauth, label: 'Work', oauth: const OauthCreds(access: 'OLD', refresh: 'R1', expiresAt: 0)),
+      Account(id: 't1', provider: Provider.copilot, source: Source.token, label: 'T', token: 't'),
+    ]);
+    m.claudePkce = newPkce();
+    expect(await m.invoke('claude_login_finish', {'code': 'abc', 'label': 'ignored', 'id': 'c1'}), 'c1');
+    expect(m.state.accounts.map((a) => (a.id, a.label)), [('c1', 'Work'), ('t1', 'T')]);
+    expect(saved()['accounts'][0]['oauth']['refresh'], 'R2');
+
+    m.claudePkce = newPkce();
+    expect(() => m.invoke('claude_login_finish', {'code': 'abc', 'label': '', 'id': 't1'}),
+        throwsA(isA<AppError>().having((e) => e.message, 'm', 'That account is gone')));
   });
 
   test('the callback page escapes the error', () {

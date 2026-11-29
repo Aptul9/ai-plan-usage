@@ -32,6 +32,7 @@ class FakeApi extends Api {
   final calls = <String>[];
   final updatesCtl = StreamController<void>.broadcast();
   final failures = <String, String>{};
+  Map<String, dynamic> snapshots = {};
 
   @override
   Stream<void> get updates => updatesCtl.stream;
@@ -42,7 +43,7 @@ class FakeApi extends Api {
     final fail = failures[method];
     if (fail != null) throw AppError(fail);
     return switch (method) {
-      'settings_get_all' => bundle(),
+      'settings_get_all' => bundle()..['snapshots'] = snapshots,
       'settings_get_autostart' => false,
       'settings_set_autostart' => args['on'],
       'settings_set_interval' => args['ms'],
@@ -139,6 +140,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.calls.last, 'claude_login_finish {"code":"abc#other","label":"Work 2"}');
     expect(find.text('This code belongs to another sign-in. Open the sign-in page again.'), findsOneWidget);
+  });
+
+  testWidgets('an expired sign-in offers to sign in again and renews that account', (tester) async {
+    final api = await pumpPage(tester);
+    expect(find.text('Sign in again'), findsNothing);
+    api.snapshots = {
+      'claude-1': {'error': {'message': 'Claude sign-in expired. Sign in again in Settings.', 'kind': 'signed-out'}},
+      'copilot-2': {'error': {'message': 'GitHub token rejected. Needs Copilot access.', 'kind': 'signed-out'}},
+    };
+    api.updatesCtl.add(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in again'), findsOneWidget, reason: 'token accounts have no sign-in to redo');
+
+    await tester.tap(find.text('Sign in again'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Signing in again to Work'), findsOneWidget);
+    await tester.tap(find.text('Open sign-in page'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(1), 'abc#s');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.calls.last, 'claude_login_finish {"code":"abc#s","label":"Work","id":"claude-1"}');
+    expect(find.text('Claude signed in again.'), findsOneWidget);
   });
 
   testWidgets('switches and selects', (tester) async {
